@@ -1,0 +1,109 @@
+# ============================================================
+# Go 构建任务库
+#
+# 必填变量：无
+# 可选变量：
+#   - OUTPUT_DIR: 构建输出目录（默认 _output）
+#   - VERSION_PACKAGE: 版本信息注入的包路径（不指定则不注入）
+#   - NAME: 指定构建 cmd/ 下的某个命令
+#   - PACKAGE: 完全自定义构建路径（覆盖自动检测）
+#
+# 构建行为（详见 docs/Go 构建行为规范.md）：
+#   - task go:build              → 自动检测：有 cmd/ 则构建全部，否则构建 .
+#   - task go:build NAME=server  → 只构建 ./cmd/server
+#   - task go:build PACKAGE=xxx  → 构建指定路径
+# ============================================================
+
+version: 3
+
+env:
+  CGO_ENABLED: 0
+
+vars:
+  # 输出目录
+  OUTPUT_DIR: '{{default "_output" .OUTPUT_DIR}}'
+
+  # Go 模块名（自动检测）
+  _GO_MOD:
+    sh: "grep '^module' go.mod 2>/dev/null | cut -d' ' -f2 || echo ''"
+
+  # 检测 cmd/ 目录下的所有命令
+  _CMDS:
+    sh: 'ls -d cmd/*/ 2>/dev/null | xargs -n1 basename | tr "\n" " " || echo ""'
+
+  # Git 信息（自动检测，内部变量用 _ 前缀）
+  _VERSION:
+    sh: 'git describe --always --tags --dirty 2>/dev/null || echo "dev"'
+  _GIT_COMMIT:
+    sh: "git rev-parse --short HEAD 2>/dev/null || echo 'unknown'"
+  _GIT_TREE_STATE:
+    sh: 'git diff-index --quiet HEAD 2>/dev/null && echo "clean" || echo "dirty"'
+  _BUILD_DATE:
+    sh: 'date +"%Y-%m-%d"'
+
+  # LDFLAGS（仅当 VERSION_PACKAGE 指定时注入版本信息）
+  _LDFLAGS: >-
+    -s -w
+    {{- if .VERSION_PACKAGE}}
+    -X {{.VERSION_PACKAGE}}.GitVersion={{._VERSION}}
+    -X {{.VERSION_PACKAGE}}.GitCommit={{._GIT_COMMIT}}
+    -X {{.VERSION_PACKAGE}}.GitTreeState={{._GIT_TREE_STATE}}
+    -X {{.VERSION_PACKAGE}}.BuildDate={{._BUILD_DATE}}
+    {{- end}}
+
+tasks:
+  build:
+    desc: "构建 Go 二进制文件（自动检测 cmd/ 或构建根目录）"
+    vars:
+      OS: '{{default OS .OS}}'
+      ARCH: '{{default ARCH .ARCH}}'
+      _OUT: "{{.OUTPUT_DIR}}/{{.OS}}/{{.ARCH}}"
+    cmds:
+      - mkdir -p {{._OUT}}
+      # 优先级：PACKAGE > NAME > 自动检测
+      - |
+        {{- if .PACKAGE}}
+        GOOS={{.OS}} GOARCH={{.ARCH}} go build -ldflags "{{._LDFLAGS}}" -o {{._OUT}}/ {{.PACKAGE}}
+        {{- else if .NAME}}
+        GOOS={{.OS}} GOARCH={{.ARCH}} go build -ldflags "{{._LDFLAGS}}" -o {{._OUT}}/ ./cmd/{{.NAME}}
+        {{- else if ._CMDS}}
+        {{- range $cmd := ._CMDS | trim | splitList " "}}
+        {{- if $cmd}}
+        GOOS={{$.OS}} GOARCH={{$.ARCH}} go build -ldflags "{{$._LDFLAGS}}" -o {{$._OUT}}/ ./cmd/{{$cmd}}
+        {{- end}}
+        {{- end}}
+        {{- else}}
+        GOOS={{.OS}} GOARCH={{.ARCH}} go build -ldflags "{{._LDFLAGS}}" -o {{._OUT}}/ .
+        {{- end}}
+
+  test:
+    desc: "运行 Go 单元测试"
+    vars:
+      PACKAGE: '{{default "./..." .PACKAGE}}'
+      TIMEOUT: '{{default "10m" .TIMEOUT}}'
+    cmds:
+      - go test -timeout={{.TIMEOUT}} -short -v {{.PACKAGE}}
+
+  lint:
+    desc: "运行 golangci-lint 静态检查"
+    cmds:
+      - golangci-lint run
+
+  format:
+    desc: "格式化 Go 代码"
+    vars:
+      TARGET: '{{default "./..." .TARGET}}'
+    cmds:
+      - goimports-reviser -rm-unused -format -project-name={{._GO_MOD}} {{.TARGET}}
+
+  check:
+    desc: "完整检查流程（tidy + format + lint）"
+    cmds:
+      - go mod tidy
+      - task: format
+      - task: lint
+
+  clean:
+    desc: "清理构建产物"
+    cmds:
+      - rm -rf {{.OUTPUT_DIR}}

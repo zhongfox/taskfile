@@ -1,0 +1,31 @@
+# ============================================================
+# Taskfile 任务库 - 主入口
+#
+# Go + Kubernetes 全家桶，一行 include 获得全部能力
+#
+# 使用方式：
+#   version: 3
+#   dotenv: [".env"]
+#   
+#   includes:
+#     _:
+#       taskfile: https://raw.githubusercontent.com/zhongfox/taskfile/refs/heads/v1/lib/Taskfile.yml
+#       flatten: true
+#
+# 查看可用任务：task --list
+# ============================================================
+
+version: 3
+
+vars:
+  # 任务库版本，用于下载配套的配置模板
+  # 使用者可覆盖此变量以使用特定版本
+  LIB_VERSION: '{{default "v1" .LIB_VERSION}}'
+  _TASKFILE_BASE_URL: "https://raw.githubusercontent.com/zhongfox/taskfile/refs/heads/{{.LIB_VERSION}}"
+
+includes:
+  go: ./go.yml
+  docker: ./docker.yml
+  git: ./git.yml
+  tools: ./tools.yml
+  #kubectl: ./kubectl.yml

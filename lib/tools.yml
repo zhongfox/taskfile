@@ -1,0 +1,102 @@
+# ============================================================
+# 开发工具安装任务库
+#
+# 提供常用开发工具的安装和初始化
+#
+# 可用任务：
+#   - tools:init      - 初始化项目工具链（一键安装所有依赖）
+#   - tools:changelog - 生成 CHANGELOG
+#   - tools:install   - 安装指定工具
+# ============================================================
+
+version: 3
+
+tasks:
+  install:
+    desc: "安装指定工具（如已存在则跳过）"
+    vars:
+      NAME: "{{.NAME}}"
+      CMD: >-
+        {{if .CMD}}{{.CMD}}
+        {{else}}brew install {{.NAME}}
+        {{end}}
+    cmds:
+      - which {{.NAME}} || {{.CMD}}
+
+  init:
+    desc: "初始化项目工具链"
+    silent: true
+    deps:
+      - _git-config
+      - _husky
+      - _golangci-lint
+      - _commitlint
+      - _conventional-changelog
+      - _goimports-reviser
+
+  # ============================================================
+  # 内部任务（internal: true）
+  # ============================================================
+
+  _git-config:
+    desc: "配置 git"
+    internal: true
+    cmds:
+      - git config remote.origin.tagopt --tags
+
+  _husky:
+    desc: "安装 husky（git hooks 管理工具）"
+    internal: true
+    cmds:
+      - npm install -g husky > /dev/null 2>&1 || true
+      - husky install > /dev/null 2>&1 || true
+      - mkdir -p .husky
+      - echo "npx --no -- commitlint --edit \$1" > .husky/commit-msg
+      - echo "task --yes --silent init >/dev/null &" > .husky/post-merge
+
+  _golangci-lint:
+    desc: "安装 golangci-lint"
+    internal: true
+    vars:
+      VERSION: "1.62.2"
+    cmds:
+      - |
+        CURRENT=$(golangci-lint version 2>/dev/null | awk '{print $4}' || echo "")
+        if [ "$CURRENT" != "{{.VERSION}}" ]; then
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(go env GOPATH)/bin v{{.VERSION}}
+        fi
+      - test -f .golangci.yml || wget -q {{._TASKFILE_BASE_URL}}/templates/.golangci.yml
+
+  _commitlint:
+    desc: "安装 commitlint 工具"
+    internal: true
+    cmds:
+      - "npm install -g @commitlint/cli @commitlint/config-conventional > /dev/null 2>&1 || true"
+      - 'echo ''extends: ["@commitlint/config-conventional"]'' > .commitlintrc.yml'
+
+  _conventional-changelog:
+    desc: "安装 conventional-changelog（changelog 生成工具）"
+    internal: true
+    cmds:
+      - npm install -g conventional-changelog-cli > /dev/null 2>&1 || true
+
+  _goimports-reviser:
+    desc: "安装 goimports-reviser 工具"
+    internal: true
+    cmds:
+      - |
+        which goimports-reviser > /dev/null 2>&1 || {
+          brew tap incu6us/homebrew-tap > /dev/null 2>&1
+          brew install incu6us/homebrew-tap/goimports-reviser > /dev/null 2>&1
+        }
+
+  # ============================================================
+  # 公开工具任务
+  # ============================================================
+
+  changelog:
+    desc: "生成 CHANGELOG"
+    vars:
+      FILE: '{{default "CHANGELOG.md" .FILE}}'
+    cmds:
+      - conventional-changelog -p angular -i {{.FILE}} -s

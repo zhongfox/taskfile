@@ -1,0 +1,134 @@
+# ============================================================
+# Docker 镜像构建任务库
+#
+# 必填变量：
+#   - REGISTRY_PREFIX: 镜像仓库前缀（如 ccr.ccs.tencentyun.com/myteam）
+#   - NAME: 镜像名称（调用时传入）
+#
+# 可选变量：
+#   - OUTPUT_DIR: Go 构建输出目录（默认 _output）
+#   - DOCKER_DIR: Docker 构建临时目录（默认 _docker）
+#   - TAG: 镜像标签（默认 latest）
+#   - OS: 目标操作系统（默认 linux）
+#   - ARCH: 目标架构（默认 amd64）
+#   - BASE: 基础镜像（默认 alpine:3.17）
+# ============================================================
+
+version: 3
+
+vars:
+  # 必填：镜像仓库前缀（从环境变量或调用时传入）
+  # REGISTRY_PREFIX: "{{.REGISTRY_PREFIX}}"
+
+  # 可选：目录配置
+  OUTPUT_DIR: '{{default "_output" .OUTPUT_DIR}}'
+  DOCKER_DIR: '{{default "_docker" .DOCKER_DIR}}'
+
+  # Git 信息（自动检测）
+  _VERSION:
+    sh: 'git describe --always --tags --dirty 2>/dev/null || echo "dev"'
+  _GIT_COMMIT:
+    sh: "git rev-parse --short HEAD 2>/dev/null || echo 'unknown'"
+  _GIT_TREE_STATE:
+    sh: 'git diff-index --quiet HEAD 2>/dev/null && echo "clean" || echo "dirty"'
+  _BUILD_DATE:
+    sh: 'date +"%Y-%m-%d"'
+  _HOSTNAME:
+    sh: "hostname"
+
+tasks:
+  build:
+    desc: "构建并推送 Docker 镜像"
+    vars:
+      NAME: "{{.NAME}}"
+      TAG: '{{default "latest" .TAG}}'
+      OS: '{{default "linux" .OS}}'
+      ARCH: '{{default "amd64" .ARCH}}'
+      BASE: '{{default "alpine:3.17" .BASE}}'
+      BUILD_ARGS: "BASE={{.BASE}} {{.BUILD_ARGS}}"
+      DOCKERFILE:
+        sh: '[ -f ./Dockerfile ] && echo "./Dockerfile" || echo "build/docker/{{.NAME}}/Dockerfile"'
+      # 内部变量
+      _TARGET: "{{joinPath .REGISTRY_PREFIX .NAME}}:{{.TAG}}-{{.OS}}-{{.ARCH}}"
+      _DOCKER_DIR: "{{.DOCKER_DIR}}/{{.OS}}/{{.ARCH}}"
+      _DST_BIN: "{{.DOCKER_DIR}}/{{.OS}}/{{.ARCH}}/bin"
+      _SRC_BIN: "{{.OUTPUT_DIR}}/{{.OS}}/{{.ARCH}}/{{.NAME}}"
+    preconditions:
+      - sh: '[ -n "{{.NAME}}" ]'
+        msg: "必须指定 NAME 变量，例如: task docker:build NAME=my-service"
+      - sh: '[ -n "{{.REGISTRY_PREFIX}}" ]'
+        msg: "必须指定 REGISTRY_PREFIX 变量"
+    cmds:
+      - mkdir -p {{._DST_BIN}}
+      - defer: rm -rf {{._DOCKER_DIR}}
+      # 执行自定义构建脚本（如果存在）
+      - '[ -f build/docker/{{.NAME}}/build.sh ] && DST_DIR={{._DOCKER_DIR}}/ build/docker/{{.NAME}}/build.sh || true'
+      # 复制二进制文件（如果存在）
+      - '[ -f {{._SRC_BIN}} ] && cp -f {{._SRC_BIN}} {{._DST_BIN}}/ || true'
+      # 写入构建元信息
+      - |
+        cat >{{._DOCKER_DIR}}/metadata <<EOF
+        VERSION={{._VERSION}}
+        GIT_COMMIT={{._GIT_COMMIT}}
+        GIT_TREE_STATE={{._GIT_TREE_STATE}}
+        BUILD_DATE={{._BUILD_DATE}}
+        BUILD_USER={{.USER}}
+        BUILD_HOST={{._HOSTNAME}}
+        EOF
+      # 构建镜像
+      - >-
+        docker build
+        --tag {{._TARGET}}
+        --file {{.DOCKERFILE}}
+        --platform={{.OS}}/{{.ARCH}}
+        --build-arg {{trim .BUILD_ARGS | splitList " " | join " --build-arg "}}
+        {{._DOCKER_DIR}}
+      - task: push
+        vars:
+          NAME: "{{.NAME}}"
+          TAG: "{{.TAG}}"
+          OS: "{{.OS}}"
+          ARCH: "{{.ARCH}}"
+
+  push:
+    desc: "推送 Docker 镜像到仓库"
+    vars:
+      NAME: "{{.NAME}}"
+      TAG: '{{default "latest" .TAG}}'
+      OS: '{{default "linux" .OS}}'
+      ARCH: '{{default "amd64" .ARCH}}'
+      _TARGET: "{{joinPath .REGISTRY_PREFIX .NAME}}:{{.TAG}}-{{.OS}}-{{.ARCH}}"
+    preconditions:
+      - sh: '[ -n "{{.NAME}}" ]'
+        msg: "必须指定 NAME 变量"
+    cmds:
+      - docker push {{._TARGET}}
+
+  manifest:
+    desc: "创建并推送多架构 Docker manifest"
+    vars:
+      NAME: "{{.NAME}}"
+      TAG: '{{default "latest" .TAG}}'
+      OS: '{{default "linux" .OS}}'
+      ARCHS: '{{default "amd64 arm64" .ARCHS}}'
+      _TARGET: "{{joinPath .REGISTRY_PREFIX .NAME}}:{{.TAG}}"
+    preconditions:
+      - sh: '[ -n "{{.NAME}}" ]'
+        msg: "必须指定 NAME 变量"
+    cmds:
+      - docker manifest rm {{._TARGET}} || true
+      - for: { var: ARCHS, as: ARCH }
+        cmd: >-
+          docker manifest create {{._TARGET}} {{._TARGET}}-{{.OS}}-{{.ARCH}} --amend &&
+          docker manifest annotate {{._TARGET}} {{._TARGET}}-{{.OS}}-{{.ARCH}} --os {{.OS}} --arch {{.ARCH}}
+      - docker manifest push {{._TARGET}}
+
+  clean:
+    desc: "清理本地 Docker 镜像"
+    vars:
+      PATTERN: "{{.PATTERN}}"
+    preconditions:
+      - sh: '[ -n "{{.PATTERN}}" ]'
+        msg: "必须指定 PATTERN 变量，例如: task docker:clean PATTERN=my-service"
+    cmds:
+      - docker rmi $(docker images | grep '{{.PATTERN}}' | awk '{print $3}') || true

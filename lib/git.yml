@@ -1,0 +1,99 @@
+# ============================================================
+# Git 版本管理任务库
+#
+# 提供语义化版本打标签功能
+#
+# 可用任务：
+#   - git:tag       - 打指定版本标签
+#   - git:untag     - 删除最新标签
+#   - git:patch     - 递增补丁版本 (v1.0.0 → v1.0.1)
+#   - git:minor     - 递增特性版本 (v1.0.0 → v1.1.0)
+#   - git:main      - 递增主版本   (v1.0.0 → v2.0.0)
+#   - git:date      - 日期版本     (20260130-abc1234)
+#
+# 注意：打标签前会检查工作目录是否 clean
+# ============================================================
+
+version: "3"
+
+vars:
+  # 当前版本（从 git tag 获取）
+  _VERSION:
+    sh: 'git describe --always --tags --dirty 2>/dev/null || echo "v0.0.0"'
+  
+  # 最新标签
+  _LAST_TAG:
+    sh: "git describe --tags --abbrev=0 2>/dev/null || echo 'v0.0.0'"
+  
+  # Git 信息
+  _GIT_COMMIT:
+    sh: "git rev-parse HEAD 2>/dev/null || echo 'unknown'"
+  _GIT_TREE_STATE:
+    sh: 'git diff-index --quiet HEAD 2>/dev/null && echo "clean" || echo "dirty"'
+
+tasks:
+  check:
+    desc: "检查工作目录是否 clean"
+    cmds:
+      - |
+        if ! git diff-index --quiet HEAD --; then
+          echo "错误：发布前 git 状态必须保持为 clean！"
+          git status --short
+          exit 1
+        fi
+
+  tag:
+    desc: "打指定版本标签并推送"
+    deps: [check]
+    vars:
+      VERSION: "{{.VERSION}}"
+      FLAGS: "{{.FLAGS}}"
+    cmds:
+      - git tag {{.FLAGS}} {{.VERSION}}
+      - git push origin {{.VERSION}}
+
+  untag:
+    desc: "删除最新标签（本地和远程）"
+    cmds:
+      - git tag -d {{._LAST_TAG}}
+      - git push -d origin {{._LAST_TAG}}
+
+  patch:
+    desc: "递增补丁版本 (v1.0.0 → v1.0.1)"
+    vars:
+      _NEW_VERSION:
+        sh: echo {{._LAST_TAG}} | awk -F. '{$3+=1; OFS="."; print $1, $2, $3}'
+    cmds:
+      - task: tag
+        vars:
+          VERSION: "{{._NEW_VERSION}}"
+
+  minor:
+    desc: "递增特性版本 (v1.0.0 → v1.1.0)"
+    vars:
+      _NEW_VERSION:
+        sh: echo {{._LAST_TAG}} | awk -F. '{$2+=1; $3=0; OFS="."; print $1, $2, $3}'
+    cmds:
+      - task: tag
+        vars:
+          VERSION: "{{._NEW_VERSION}}"
+
+  main:
+    desc: "递增主版本 (v1.0.0 → v2.0.0)"
+    vars:
+      _NEW_VERSION:
+        sh: echo {{._LAST_TAG}} | sed 's/^v//' | awk -F. '{$1+=1; $2=0; $3=0; OFS="."; print "v"$1, $2, $3}'
+    cmds:
+      - task: tag
+        vars:
+          VERSION: "{{._NEW_VERSION}}"
+
+  date:
+    desc: "打日期版本标签 (20260130-abc1234)"
+    vars:
+      _DATE_VERSION:
+        sh: git --no-pager show --quiet --abbrev=8 --date='format-local:%Y%m%d' --format="%cd-%h"
+    cmds:
+      - task: tag
+        vars:
+          VERSION: "{{._DATE_VERSION}}"

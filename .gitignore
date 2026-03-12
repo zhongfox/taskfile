@@ -1,0 +1,10 @@
+_*/
+.env
+.idea
+.vscodegit
+.vscode
+**/.task/
+.husky/
+*.swo
+*.swn
+*.tmp
